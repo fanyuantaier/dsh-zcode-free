@@ -27,18 +27,18 @@ those models as a first-class provider.
 
 | Check | Result |
 | --- | --- |
-| Local login discovery (`~/.zcode/v2/credentials.json`, AES-256-GCM) | jwt 255 chars, device mid `1aa52c08-...`, app `3.14.5` |
+| Local login discovery (`~/.zcode/v2/credentials.json`, AES-256-GCM) | jwt 255 chars, device mid `1aa52c08-...`, app version auto-detected (`4.0.0.10870`) |
 | `GET /api/v1/zcode-plan/billing/balance` | HTTP 200 |
 | `GET /v1/models` through the bridge | HTTP 200 - 1 entitled model (GLM-5.3-Flash) with live quota |
 | `GET /v1/balance` through the bridge | HTTP 200 - plan + 1 bucket |
 | OpenAI <-> Anthropic translation | 30/30 assertions (`node cli.mjs selftest`) |
-| `POST /v1/chat/completions` | **HTTP 429 / code 3012** - upstream captcha gate; after ~24 h it escalates to a WAF block page (429 `zcode_waf_blocked`, `retry-after: 86400`) - see §4 |
+| `POST /v1/chat/completions` | **HTTP 200 - working as of 2026-11-28 00:39** with the baked-in desktop request recipe (`lib/plan-skeleton.json` + `buildPlanHeaders`) and an auto-detected, current `x-zcode-app-version`. The 2026-10-24→27 3012/WAF episode self-healed after ~24-48 h with zero code change - see §4. Re-triggering is possible under heavy non-desktop traffic; the bridge never retries a 3012 |
 
-Live quota at the time of writing (2026-10-27, plan `ZCODE GLOBAL BUILD`,
-plan id `zcode-v3-start-plan-1027`, status `active`, ends `1793149200`):
+Live quota at the time of writing (2026-11-28, plan `ZCODE WEEKEND BUILD`,
+plan id `zcode-v3-start-plan-1127`, status `active`, ends `1796000400`):
 
-    GLM-5.3-Flash   287,426,965 / 300,000,000 tokens remaining
-    GLM-5.3          no daily quota on the free Start Plan (entitlement removed)
+    GLM-5.3-Flash   300,000,000 / 300,000,000 tokens remaining (fresh plan)
+    GLM-5.3          no quota on the free Start Plan (entitlement removed)
 
 The entitled model list is derived from the balance entitlements
 (`capabilities: ["model:glm-5.3-flash"]`), not from the full builtin catalog,
@@ -142,6 +142,45 @@ holding the slot. This bridge maps it to HTTP 429, code
 is billed. The two are deliberately distinguished: 3012 must never be retried,
 3009 may.
 
+### The empty envelope: a stale client version looks like success
+
+Observed 2026-11-27, after the ZCode desktop updated itself from 3.14.5 to
+**4.0.0.10870**. The chat endpoint answered HTTP 200 with:
+
+    {"code":0,"msg":"","logid":"20261127163348c5a65059b27336de18e3"}
+
+No content, no usage, no error - an *empty envelope*. The bridge used to
+report that as a successful completion with empty text, which is the worst
+possible failure mode: the client believes the model simply had nothing to
+say. It is now classified as `empty_envelope` and answered with HTTP 502
+`zcode_empty_envelope` (`retry-after: 60`).
+
+The gateway keys on `x-zcode-app-version` and **silently degrades** requests
+whose version is stale or truncated. Measured on 2026-11-27:
+
+    x-zcode-app-version: 4.0.0.10870   -> 200, real content and usage
+    x-zcode-app-version: 4.0.0         -> 200, empty envelope
+    x-zcode-app-version: 3.14.5        -> 200, empty envelope
+    x-zcode-app-version: 0.0.0-dev     -> 200, empty envelope
+    x-zcode-app-version: 4.0.0 + wrong x-release-channel -> 405 code 3012
+        "This client is not supported. Please use the official ZCode client."
+
+So the version must be the full four-segment build of the installed desktop,
+and the release channel has to be the production one.
+
+The bridge now **detects the version itself** instead of hardcoding one:
+
+    1. ZCODE_APP_VERSION env override
+    2. the desktop's app.asar package.json
+    3. the PE version resource (ProductVersion) via PowerShell, cached
+    4. the highest four-segment directory under ~/.zcode/v2/runtime/provider
+
+Step 3 is what actually matches the gateway: `4.0.0.10870` lives in the
+Windows PE version resource, not in the asar package.json. The older runtime
+directory probe picked `3.14.5` because the desktop now ships its runtime
+under `0.0.0-dev`, which sorts below the real historical versions - that bug
+is what pinned the bridge to a stale version for a week.
+
 ### 3012 escalates - and the escalation changes shape
 
 Observed 2026-10-25, ~25 h after the first 3012 of 2026-10-24: the chat
@@ -186,6 +225,17 @@ A param is only valid for ~20 s, so the file hook is mtime-checked
 than sent. When a fresh param is present the bridge adds
 `x-aliyun-captcha-verify-param` + `x-aliyun-captcha-verify-region` and the
 request goes through as a normal Anthropic Messages call.
+
+### Resolution observed 2026-10-28 00:0x
+
+The block self-healed with **zero code change**: the first chat call after the
+WAF window expired returned HTTP 200 through the exact same baked-in recipe
+(`plan-skeleton.json` + `buildPlanHeaders`, unchanged since 2026-10-24). The
+gate verdict is therefore stateful on the server side (per-account, time-based)
+and does not require any per-request token. Note the plan also rolled over in
+between (2026-10-27, `ZCODE GLOBAL BUILD`, Flash-only) - so the recipe survives
+plan rollovers too. Expect re-blocks under sustained non-desktop traffic; the
+bridge surfaces them as 429 and never retries.
 
 ## 5. Credential handling
 

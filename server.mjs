@@ -21,6 +21,7 @@ const VERSION = '0.1.0';
 const RETRY_AFTER_UNUSUAL_ACTIVITY = 1800;
 const RETRY_AFTER_CONCURRENCY = 30;
 const RETRY_AFTER_WAF_BLOCK = 86400;
+const RETRY_AFTER_EMPTY_ENVELOPE = 60;
 
 const MODEL_META = {
   'glm-5.3-flash': { label: 'GLM-5.3-Flash (ZCode free)', contextWindow: 1048576, maxCompletionTokens: 131072, vision: true, free: true },
@@ -94,6 +95,9 @@ function handleChatCompletions(res, request, credential, env) {
         if (result.error === 'waf_blocked') {
           return sendError(res, 429, 'zcode_waf_blocked', wafBlockedMessage(result), { headers: { 'retry-after': String(RETRY_AFTER_WAF_BLOCK) } });
         }
+        if (result.error === 'empty_envelope') {
+          return sendError(res, 502, 'zcode_empty_envelope', emptyEnvelopeMessage(result), { headers: { 'retry-after': String(RETRY_AFTER_EMPTY_ENVELOPE) } });
+        }
         if (result.error === 'concurrency_limited') {
           return sendError(res, 429, 'zcode_concurrency_limited', concurrencyMessage(result.text), { headers: { 'retry-after': String(RETRY_AFTER_CONCURRENCY) } });
         }
@@ -115,6 +119,10 @@ function handleChatCompletions(res, request, credential, env) {
       if (result.error === 'waf_blocked') {
         settled = true;
         return sendError(res, 429, 'zcode_waf_blocked', wafBlockedMessage(result), { headers: { 'retry-after': String(RETRY_AFTER_WAF_BLOCK) } });
+      }
+      if (result.error === 'empty_envelope') {
+        settled = true;
+        return sendError(res, 502, 'zcode_empty_envelope', emptyEnvelopeMessage(result), { headers: { 'retry-after': String(RETRY_AFTER_EMPTY_ENVELOPE) } });
       }
       if (result.error === 'concurrency_limited') {
         return sendError(res, 429, 'zcode_concurrency_limited', concurrencyMessage(result.text), { headers: { 'retry-after': String(RETRY_AFTER_CONCURRENCY) } });
@@ -173,6 +181,19 @@ function wafBlockedMessage(result) {
     'ZCode edge blocked this request with a WAF block page (HTTP ' + result.status + ' + HTML) - the request never reached the ZCode application, so no app-level code was returned.',
     'Not fixable from the client: header, body and transport changes cannot clear it and retrying only deepens the block. Back off at least ' + Math.floor(RETRY_AFTER_WAF_BLOCK / 3600) + 'h; the ZCode desktop app on this account is likely blocked too.',
     'Nothing was billed, and the credential itself is still valid - the balance endpoint answers with this same token.',
+  ].join(' ') + (logid ? ' logid ' + logid[1] : '');
+}
+
+/**
+ * Message for the silent empty envelope: HTTP 200 + `{"code":0,"msg":""}`
+ * with no content and no usage.
+ */
+function emptyEnvelopeMessage(result) {
+  const logid = /"logid":"([^"]+)"/.exec(result.text || '');
+  return [
+    'ZCode accepted the request but returned an empty envelope (HTTP 200, code 0, no content, no usage).',
+    'The gateway silently degrades requests whose x-zcode-app-version is stale or truncated; only the full four-segment build of the installed desktop is accepted.',
+    'Check the detected app version and set ZCODE_APP_VERSION to the exact build shown by (Get-Item <ZCode.exe>).VersionInfo.ProductVersion.',
   ].join(' ') + (logid ? ' logid ' + logid[1] : '');
 }
 
@@ -303,6 +324,7 @@ function buildServer(options) {
         const result = await fetchBalance(credential, env);
         if (!result.ok) {
           if (result.error === 'unusual_activity') return sendError(res, 429, 'zcode_unusual_activity', unusualActivityMessage(result.text));
+          if (result.error === 'empty_envelope') return sendError(res, 502, 'zcode_empty_envelope', emptyEnvelopeMessage(result));
           return sendError(res, 502, 'zcode_upstream_error', upstreamRejectionMessage(result));
         }
         return sendJson(res, 200, { ok: true, ...result });

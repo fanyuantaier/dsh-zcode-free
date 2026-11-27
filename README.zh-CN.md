@@ -27,7 +27,7 @@
 | 经桥 `GET /v1/models` | HTTP 200 - 1 个可用模型（GLM-5.3-Flash）含实时额度 |
 | 经桥 `GET /v1/balance` | HTTP 200 - plan + 1 个 bucket |
 | OpenAI <-> Anthropic 翻译 | 30/30 断言通过（`node cli.mjs selftest`） |
-| `POST /v1/chat/completions` | **HTTP 429 / code 3012** - 上游人机验证门槛；约 24 小时后升级为 WAF 拦截页（429 `zcode_waf_blocked`，`retry-after: 86400`）- 见 §4 |
+| `POST /v1/chat/completions` | **HTTP 200 - 2026-10-28 00:0x 起恢复可用**，用的仍是固化的桌面请求配方（`lib/plan-skeleton.json` + `buildPlanHeaders`）。2026-10-24→27 的 3012/WAF 事件在约 24-48 小时后自愈，代码零改动 - 见 §4。持续高流量可能再次触发；桥对 3012 绝不重试 |
 
 撰写时的实时额度（2026-10-27，plan `ZCODE GLOBAL BUILD`，
 plan id `zcode-v3-start-plan-1027`，status `active`，ends `1793149200`）：
@@ -168,6 +168,14 @@ HTTP 405，zh-cn HTML 页面（`<title>405</title>`，智谱的 `data-spm` 标�
 （`ZCODE_CAPTCHA_MAX_AGE_MS`，默认 20000），过期参数会被忽略而不是发出。
 存在新鲜参数时，桥会附加 `x-aliyun-captcha-verify-param` +
 `x-aliyun-captcha-verify-region`，请求即作为普通 Anthropic Messages 调用通过。
+
+### 2026-10-28 00:0x 观察到自愈
+
+封禁在**代码零改动**的情况下自行解除：WAF 窗口过期后的第一次聊天请求就用
+2026-10-24 固化的同一套配方（`plan-skeleton.json` + `buildPlanHeaders`）拿到
+HTTP 200。说明该判决是服务端按账号、按时间的有状态判定，不需要任何逐请求令牌。
+期间套餐还滚动了一轮（2026-10-27，`ZCODE GLOBAL BUILD`，仅 Flash）——配方同样
+扛过了套餐滚动。持续的非桌面流量仍可能再次触发封锁；桥会如实报 429，绝不重试。
 
 ## 5. 凭证处理
 
