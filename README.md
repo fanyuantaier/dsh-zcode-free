@@ -46,6 +46,25 @@ so the bridge never advertises a model the free plan will not actually serve.
 
 ## 2. Run it
 
+### Autostart and crash recovery
+
+Two layers keep the bridge alive:
+
+1. **Logon** - HKCU Run entry `ZCodeFreeBridge` runs
+   `bridge-autostart.vbs` (wscript), which starts `bridge-autostart.cmd`
+   hidden. The cmd locates node.exe, kills any stale listener on 11451,
+   rotates the log, and starts node. It is single-instance: running it again
+   never yields two bridges.
+2. **Watchdog** - scheduled task `\dsh\ZCodeFreeBridge-Watchdog` runs
+   `bridge-watchdog.ps1` every 5 minutes (plus at logon). It GETs
+   `/health`; if the bridge is unreachable it fires the same autostart chain
+   and verifies recovery within 8 s. Healthy passes are silent; restarts are
+   logged to `bridge-watchdog.log`.
+
+Note the task lives under the `\dsh\` task folder - registering into the
+root folder is denied by policy on this machine, the subfolder is allowed.
+
+
     D:\workplace\dsh-zcode-free\start.cmd    :: foreground
     D:\workplace\dsh-zcode-free\run-bg.cmd    :: backgrounded in this console
 
